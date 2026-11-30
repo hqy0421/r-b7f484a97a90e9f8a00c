@@ -221,17 +221,22 @@ class MigrationRunner:
                 if fault.get("name") in {None, current.key.name}:
                     raise RuntimeError(str(fault.get("message", "injected migration conversion failure")))
                 tx.set_fault("migration_convert_object", 1, fault)
+            # Storage migration is a physical rewrite: it must preserve every
+            # stored byte's meaning, including apply-built objects that have not
+            # yet had every required field supplied.  Therefore convert
+            # tolerantly and assert logical equality without re-admitting.
             projected = self.service.converter.convert(
                 current.object,
                 current.storage_version,
                 target,
                 snapshot,
+                apply_defaults=False,
             )
             canonical_before, _ = self.service.converter.canonicalize(
-                current.object, current.storage_version, snapshot
+                current.object, current.storage_version, snapshot, apply_defaults=False
             )
             canonical_after, _ = self.service.converter.canonicalize(
-                projected.object, target, snapshot
+                projected.object, target, snapshot, apply_defaults=False
             )
             # A storage migration changes representation, not the logical
             # resource.  Conversion failures abort or quarantine the object;

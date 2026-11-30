@@ -1,3 +1,3 @@
-from .engine import ConversionEngine, ProjectedObject
+from .engine import ConversionEngine, PatchIntent, ProjectedObject
 
-__all__ = ["ConversionEngine", "ProjectedObject"]
+__all__ = ["ConversionEngine", "PatchIntent", "ProjectedObject"]

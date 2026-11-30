@@ -95,6 +95,7 @@ class WatchProjector:
                 event.storage_version,
                 api_version,
                 snapshot,
+                apply_defaults=False,
             )
             synthetic = ResourceRecord(
                 key=event.key,

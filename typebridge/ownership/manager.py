@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
-from ..conversion import ConversionEngine
+from ..conversion import ConversionEngine, PatchIntent
 from ..errors import Conflict, Invalid
 from ..model import (
     OwnerEntry,
@@ -43,6 +43,7 @@ class ApplyDecision:
     changed_fields: frozenset[str]
     removed_fields: frozenset[str]
     forced_from: tuple[str, ...]
+    intent: PatchIntent | None = None
 
 
 class OwnershipManager:
@@ -61,15 +62,19 @@ class OwnershipManager:
         force: bool,
     ) -> ApplyDecision:
         validate_manager(manager)
-        desired_canonical, _warnings = self.converter.canonicalize(desired_external, api_version, snapshot)
-        desired_fields = self._apply_field_set(desired_canonical)
+        # Build intent before any conversion so omission, explicit null and
+        # empty containers never collapse into one representation.
+        intent = self.converter.apply_intent(desired_external, api_version, snapshot)
+        desired_fields = intent.fields
         current = deep_copy(current_canonical or {"metadata": {}, "spec": {}, "status": {}, "_unknown": {}})
         current_fields = flatten_fields(current)
         owner_map = {entry.manager: entry for entry in owners}
         previous = owner_map.get(manager)
         previously_owned = frozenset() if previous is None else previous.canonical_fields
-        conflicts: list[FieldConflict] = []
         missing = object()
+        conflicts: list[FieldConflict] = []
+        # Every explicitly provided leaf, including explicit nulls, takes part
+        # in conflict detection against other managers.
         for path, requested in desired_fields.items():
             current_value = current_fields.get(path, missing)
             if current_value == requested:
@@ -92,20 +97,32 @@ class OwnershipManager:
             )
 
         result = deep_copy(current)
+        desired_paths = frozenset(desired_fields)
+
+        # Omission only withdraws this manager's earlier claim.  Fields owned
+        # by someone else, and fields nobody owns, are left untouched.  Run
+        # removals against the old structure *before* writing desired values so
+        # deleting a previously owned empty container cannot prune a freshly
+        # nested value written under the same ancestor (e.g. empty labels ->
+        # labels/tier).  Never delete a path that a new intent nests under.
+        removed: set[str] = set()
+        for path in previously_owned - desired_paths:
+            if any(self._paths_overlap(path, kept) for kept in desired_paths):
+                continue
+            if not any(entry.manager != manager and self._claims(entry.canonical_fields, path) for entry in owners):
+                if delete_pointer(result, path):
+                    removed.add(path)
+
         changed: set[str] = set()
         for path, requested in desired_fields.items():
             if current_fields.get(path, missing) != requested:
                 set_pointer(result, path, requested)
                 changed.add(path)
 
-        removed: set[str] = set()
-        for path in previously_owned - desired_fields.keys():
-            if not any(entry.manager != manager and self._claims(entry.canonical_fields, path) for entry in owners):
-                if delete_pointer(result, path):
-                    removed.add(path)
-
         forced_from: set[str] = set()
         updated_owners: list[OwnerEntry] = []
+        # Ownership covers exactly what the client named.  Schema defaults for
+        # omitted fields are never claimed by this manager.
         claimed = frozenset(desired_fields)
         for entry in owners:
             if entry.manager == manager:
@@ -142,6 +159,7 @@ class OwnershipManager:
             changed_fields=frozenset(changed),
             removed_fields=frozenset(removed),
             forced_from=tuple(sorted(forced_from)),
+            intent=intent,
         )
 
     def update(
@@ -205,14 +223,6 @@ class OwnershipManager:
                 item["conversionWarnings"] = list(warnings)
             rendered.append(item)
         return rendered
-
-    @staticmethod
-    def _apply_field_set(canonical: Mapping[str, Any]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for root in ("metadata", "spec", "status", "_unknown"):
-            if root in canonical:
-                result.update(flatten_fields(canonical[root], (root,)))
-        return result
 
     @classmethod
     def _claims(cls, fields: Iterable[str], path: str) -> bool:

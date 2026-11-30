@@ -180,7 +180,10 @@ class TypeBridgeService:
                     currentResourceVersion=str(current.resource_version),
                 )
             current_canonical, _ = self.converter.canonicalize(
-                current.object, current.storage_version, self._snapshot_for_record(current)
+                current.object,
+                current.storage_version,
+                self._snapshot_for_record(current),
+                apply_defaults=False,
             )
             generation = current.generation + (1 if spec_hash(canonical) != spec_hash(current_canonical) else 0)
             owners = self.ownership.update(
@@ -239,7 +242,10 @@ class TypeBridgeService:
             current_owners: Sequence[OwnerEntry] = ()
             if current is not None:
                 current_canonical, _ = self.converter.canonicalize(
-                    current.object, current.storage_version, self._snapshot_for_record(current)
+                    current.object,
+                    current.storage_version,
+                    self._snapshot_for_record(current),
+                    apply_defaults=False,
                 )
                 current_owners = tx.list_owners(key)
             decision = self.ownership.apply(
@@ -252,7 +258,7 @@ class TypeBridgeService:
                 force=force,
             )
             storage_object, warnings = self.converter.project_canonical(
-                decision.object, snapshot.storage_version, snapshot
+                decision.object, snapshot.storage_version, snapshot, apply_defaults=False
             )
             if current is None:
                 record = tx.insert_resource(
@@ -293,7 +299,8 @@ class TypeBridgeService:
             "sourceVersion": api_version,
             "targetVersion": snapshot.storage_version,
             "registryRevision": snapshot.revision,
-            "warnings": list(warnings),
+            "warnings": list(warnings) + list(decision.intent.warnings if decision.intent else ()),
+            "intent": decision.intent.as_dict() if decision.intent is not None else None,
         }
         return MutationResult(
             object=self._render(record, decision.owners, api_version, snapshot),
@@ -370,7 +377,13 @@ class TypeBridgeService:
         api_version: str,
         snapshot: RegistrySnapshot,
     ) -> dict[str, Any]:
-        projected = self.converter.convert(record.object, record.storage_version, api_version, snapshot)
+        # Reads are tolerant: an object assembled by server-side apply may
+        # legitimately leave a required field unset until some manager supplies
+        # it.  Required enforcement belongs to full-replacement writes (PUT),
+        # not to projecting whatever is currently stored.
+        projected = self.converter.convert(
+            record.object, record.storage_version, api_version, snapshot, apply_defaults=False
+        )
         return resource_envelope(
             api_version=api_version,
             record=record,
